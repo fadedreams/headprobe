@@ -8,6 +8,30 @@ one is right now, and sends the request to the less busy one. If that server
 fails, the request is retried on a server it has not tried yet, and servers
 that keep failing are taken out of rotation for a while.
 
+## Features
+
+* Two-choice selection using live in-flight counters, so slow servers get fewer requests
+* Weights
+* Retries that skip servers the request has already tried
+* Passive health checks (no probe requests, it watches real traffic)
+* `stats()` and `reset()` for seeing and clearing the state while it runs
+
+## Requirements
+
+* OpenResty, or nginx with lua-nginx-module 0.10.12 or newer (Debian 13 and Ubuntu 24.04 have it)
+* `lua-resty-core` and `lua-resty-lrucache`
+* A `lua_shared_dict` to hold the counters
+
+## Installation
+
+With OPM (once the package is published):
+
+```
+opm get YOUR_GITHUB_ID/headprobe
+```
+
+Or copy `lib/resty/headprobe.lua` into a directory on your `lua_package_path`.
+
 ## Quick example
 
 ```nginx
@@ -67,6 +91,17 @@ traffic of a server with weight 1:
 servers = { {"10.0.0.1", 8080, 3}, {"10.0.0.2", 8080, 1} }
 ```
 
+Bad options (for example weight 0 or a negative `max_fails`) are rejected by `new()`.
+
+## Methods
+
+| method | what it does |
+|---|---|
+| `lb:balance()` | call from `balancer_by_lua*`. Returns `true`, or `nil, err` when no server is left to try |
+| `lb:release()` | call from `log_by_lua*`. Frees the request's in-flight slot |
+| `lb:stats()` | returns a snapshot of the balancer (see below) |
+| `lb:reset()` | clears all counters and marks (see below) |
+
 ## Retries
 
 When a server cannot be reached, nginx asks headprobe for another server and
@@ -99,7 +134,6 @@ marked down and gets no traffic for `cooldown` seconds, then it is used again.
   every server fails, some failures go uncounted.
 * A server that answers with an error status (such as 500) is not a failure,
   unless you list that status in `proxy_next_upstream`, for example `http_503`.
-* Needs lua-nginx-module 0.10.12 or newer (Debian 13 and Ubuntu 24.04 have it).
 
 ## Stats and reset
 
@@ -136,12 +170,6 @@ location = /headprobe-stats {
 probation for this balancer. Requests that are running when you call it finish
 normally, and counters never go below 0.
 
-## Status
-
-Work in progress. Implemented so far: two-choice selection using in-flight
-counters, weights, retries that skip servers already tried, passive health
-checks, and `stats()` / `reset()`. Packaging for OPM is next.
-
 ## Run the tests
 
 ```
@@ -151,3 +179,11 @@ cd test && ./run.sh
 
 While nginx is running (remove the last `nginx -s stop` line of `run.sh`) you
 can look at the live state with `curl localhost:8080/stats/main`.
+
+## Author
+
+fadedreams
+
+## License
+
+BSD 2-Clause. See `LICENSE`.
