@@ -1,0 +1,228 @@
+=== ./README.md ===
+
+# headprobe
+
+A load balancer for OpenResty `balancer_by_lua*`, based on the
+"power of two choices" algorithm.
+
+For each request it picks two different random servers, probes how many
+requests each is handling right now, and sends the request to the less busy one.
+
+## Quick example
+
+```nginx
+http {
+    lua_shared_dict headprobe 1m;
+
+    init_by_lua_block {
+        local headprobe = require "resty.headprobe"
+        lb = headprobe.new{
+            dict    = "headprobe",
+            servers = { {"10.0.0.1", 8080}, {"10.0.0.2", 8080}, {"10.0.0.3", 8080} },
+        }
+    }
+
+    upstream backend {
+        server 0.0.0.1;   # placeholder, never contacted
+        balancer_by_lua_block {
+            local ok, err = lb:balance()
+            if not ok then ngx.log(ngx.ERR, err); return ngx.exit(500) end
+        }
+    }
+
+    server {
+        listen 80;
+        location / {
+            proxy_pass http://backend;
+            log_by_lua_block { lb:release() }   -- required: frees the in-flight slot
+        }
+    }
+}
+```
+
+## Status
+
+Work in progress. Implemented so far: two-choice selection using in-flight counters.
+
+## Run the tests
+
+```
+sudo apt install nginx libnginx-mod-http-lua lua-resty-core lua-resty-lrucache lua-cjson apache2-utils curl python3
+cd test && ./run.sh
+```
+
+
+
+=== ./test/README.md ===
+
+# headprobe
+
+A load balancer for OpenResty `balancer_by_lua*`, based on the
+"power of two choices" algorithm.
+
+For each request it picks two different random servers, probes how many
+requests each is handling right now, and sends the request to the less busy one.
+
+## Quick example
+
+```nginx
+http {
+    lua_shared_dict headprobe 1m;
+
+    init_by_lua_block {
+        local headprobe = require "resty.headprobe"
+        lb = headprobe.new{
+            dict    = "headprobe",
+            servers = { {"10.0.0.1", 8080}, {"10.0.0.2", 8080}, {"10.0.0.3", 8080} },
+        }
+    }
+
+    upstream backend {
+        server 0.0.0.1;   # placeholder, never contacted
+        balancer_by_lua_block {
+            local ok, err = lb:balance()
+            if not ok then ngx.log(ngx.ERR, err); return ngx.exit(500) end
+        }
+    }
+
+    server {
+        listen 80;
+        location / {
+            proxy_pass http://backend;
+            log_by_lua_block { lb:release() }   -- required: frees the in-flight slot
+        }
+    }
+}
+```
+
+## Options
+
+`headprobe.new(opts)`:
+
+| option | default | meaning |
+|---|---|---|
+| `dict` | required | name of a `lua_shared_dict` that stores the counters |
+| `servers` | required | `{ {host, port, weight?}, ... }` (host must be an IP address) |
+| `name` | `"default"` | name for this balancer. Balancers sharing a dict need different names |
+
+`weight` defaults to 1. A server with weight 3 receives about 3 times the
+traffic of a server with weight 1:
+
+```lua
+servers = { {"10.0.0.1", 8080, 3}, {"10.0.0.2", 8080, 1} }
+```
+
+## Status
+
+Work in progress. Implemented so far: two-choice selection using in-flight
+counters, and weights.
+
+## Run the tests
+
+```
+sudo apt install nginx libnginx-mod-http-lua lua-resty-core lua-resty-lrucache lua-cjson apache2-utils curl python3
+cd test && ./run.sh
+```
+
+
+
+=== ./test/run.sh ===
+
+#!/usr/bin/env bash
+# Tests: headprobe should avoid the slow backend and never leak counters.
+set -u
+cd "$(dirname "$0")"
+mkdir -p logs
+pkill -f "nginx -p $PWD" 2>/dev/null; sleep 0.5
+nginx -p "$PWD" -c nginx.conf || { echo "nginx failed to start"; exit 1; }
+sleep 1
+
+PASS=0; FAIL=0
+check() { if [ "$2" = "true" ]; then echo "  PASS  $1"; PASS=$((PASS+1)); else echo "  FAIL  $1"; FAIL=$((FAIL+1)); fi; }
+failed() { echo "$1" | awk '/Failed requests/{print $3}'; }
+
+echo "1) Baseline: nginx round robin, one slow backend (9003)"
+curl -s localhost:8080/reset >/dev/null
+out=$(ab -k -n 3000 -c 40 http://127.0.0.1:8080/rr/ 2>/dev/null)
+read a b c <<<"$(curl -s localhost:8080/hits)"
+echo "     hits 9001/9002/9003 = $a / $b / $c"
+rr_slow=$c
+
+echo "2) headprobe, same slow backend"
+curl -s localhost:8080/reset >/dev/null
+out=$(ab -k -n 3000 -c 40 http://127.0.0.1:8080/ 2>/dev/null)
+read a b c <<<"$(curl -s localhost:8080/hits)"
+echo "     hits 9001/9002/9003 = $a / $b / $c"
+check "no failed requests"                          "$([ "$(failed "$out")" = 0 ] && echo true || echo false)"
+check "all 3000 requests were served"               "$([ $((a+b+c)) -eq 3000 ] && echo true || echo false)"
+check "slow backend gets fewer requests than round robin" "$([ "$c" -lt "$rr_slow" ] && echo true || echo false)"
+check "slow backend gets under 15% of requests"     "$([ $((c*100/3000)) -lt 15 ] && echo true || echo false)"
+
+echo "3) Counters: everything must be back to 0 when the load stops"
+sleep 1
+read x y z <<<"$(curl -s localhost:8080/inflight)"
+echo "     in-flight 9001/9002/9003 = $x / $y / $z"
+check "no leaked in-flight counters"                "$([ $((x+y+z)) -eq 0 ] && echo true || echo false)"
+
+echo; echo "Result: $PASS passed, $FAIL failed"
+nginx -p "$PWD" -s stop 2>/dev/null
+[ "$FAIL" = 0 ]
+
+
+
+=== ./test/test/run.sh ===
+
+#!/usr/bin/env bash
+# Tests: headprobe avoids slow backends, respects weights and never leaks counters.
+set -u
+cd "$(dirname "$0")"
+mkdir -p logs
+pkill -f "nginx -p $PWD" 2>/dev/null; sleep 0.5
+nginx -p "$PWD" -c nginx.conf || { echo "nginx failed to start"; exit 1; }
+sleep 1
+
+PASS=0; FAIL=0
+check() { if [ "$2" = "true" ]; then echo "  PASS  $1"; PASS=$((PASS+1)); else echo "  FAIL  $1"; FAIL=$((FAIL+1)); fi; }
+failed() { echo "$1" | awk '/Failed requests/{print $3}'; }
+
+echo "1) Baseline: nginx round robin, one slow backend (9003)"
+curl -s localhost:8080/reset >/dev/null
+out=$(ab -k -n 3000 -c 40 http://127.0.0.1:8080/rr/ 2>/dev/null)
+read a b c <<<"$(curl -s localhost:8080/hits)"
+echo "     hits 9001/9002/9003 = $a / $b / $c"
+rr_slow=$c
+
+echo "2) headprobe, same slow backend"
+curl -s localhost:8080/reset >/dev/null
+out=$(ab -k -n 3000 -c 40 http://127.0.0.1:8080/ 2>/dev/null)
+read a b c <<<"$(curl -s localhost:8080/hits)"
+echo "     hits 9001/9002/9003 = $a / $b / $c"
+check "no failed requests"                          "$([ "$(failed "$out")" = 0 ] && echo true || echo false)"
+check "all 3000 requests were served"               "$([ $((a+b+c)) -eq 3000 ] && echo true || echo false)"
+check "slow backend gets fewer requests than round robin" "$([ "$c" -lt "$rr_slow" ] && echo true || echo false)"
+check "slow backend gets under 15% of requests"     "$([ $((c*100/3000)) -lt 15 ] && echo true || echo false)"
+
+echo "3) Weights 3:1 on two equally fast servers (expect about 75% / 25%)"
+curl -s localhost:8080/reset >/dev/null
+out=$(ab -k -n 4000 -c 40 http://127.0.0.1:8080/weighted/ 2>/dev/null)
+read a b c <<<"$(curl -s localhost:8080/hits)"
+pct=$(( a * 100 / (a+b) ))
+echo "     hits 9001/9002 = $a / $b  (9001 share = ${pct}%)"
+check "no failed requests"                          "$([ "$(failed "$out")" = 0 ] && echo true || echo false)"
+check "weight 3 server gets 70-80% of requests"     "$([ "$pct" -ge 70 ] && [ "$pct" -le 80 ] && echo true || echo false)"
+
+echo "4) A weight of 0 must be rejected"
+check "new() rejects weight 0"                      "$([ "$(curl -s localhost:8080/validate)" = rejected ] && echo true || echo false)"
+
+echo "5) Counters: everything must be back to 0 when the load stops"
+sleep 1
+read x y z p q <<<"$(curl -s localhost:8080/inflight)"
+echo "     in-flight main = $x / $y / $z   weighted = $p / $q"
+check "no leaked in-flight counters"                "$([ $((x+y+z+p+q)) -eq 0 ] && echo true || echo false)"
+
+echo; echo "Result: $PASS passed, $FAIL failed"
+nginx -p "$PWD" -s stop 2>/dev/null
+[ "$FAIL" = 0 ]
+
+
+
