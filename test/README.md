@@ -1,0 +1,110 @@
+# headprobe
+
+A load balancer for OpenResty `balancer_by_lua*`, based on the
+"power of two choices" algorithm.
+
+For each request it picks two different random servers, probes how busy each
+one is right now, and sends the request to the less busy one. If that server
+fails, the request is retried on a server it has not tried yet.
+
+## Quick example
+
+```nginx
+http {
+    lua_shared_dict headprobe 1m;
+
+    init_by_lua_block {
+        local headprobe = require "resty.headprobe"
+        lb = headprobe.new{
+            dict    = "headprobe",
+            servers = { {"10.0.0.1", 8080}, {"10.0.0.2", 8080}, {"10.0.0.3", 8080} },
+        }
+    }
+
+    upstream backend {
+        server 0.0.0.1;   # placeholder, never contacted
+        balancer_by_lua_block {
+            local ok, err = lb:balance()
+            if not ok then ngx.log(ngx.ERR, err); return ngx.exit(502) end
+        }
+    }
+
+    server {
+        listen 80;
+        proxy_connect_timeout 1s;
+        proxy_next_upstream error timeout;
+
+        location / {
+            proxy_pass http://backend;
+            log_by_lua_block { lb:release() }   -- required: frees the in-flight slot
+        }
+    }
+}
+```
+
+## Options
+
+`headprobe.new(opts)`:
+
+| option | default | meaning |
+|---|---|---|
+| `dict` | required | name of a `lua_shared_dict` that stores the counters |
+| `servers` | required | `{ {host, port, weight?}, ... }` (host must be an IP address) |
+| `name` | `"default"` | name for this balancer. Balancers sharing a dict need different names |
+| `max_fails` | `3` | failures that mark a server down. `0` switches health checks off |
+| `fail_window` | `10` | seconds in which those failures must happen |
+| `cooldown` | `5` | seconds a server stays down before it is tried again |
+
+`weight` defaults to 1. A server with weight 3 receives about 3 times the
+traffic of a server with weight 1:
+
+```lua
+servers = { {"10.0.0.1", 8080, 3}, {"10.0.0.2", 8080, 1} }
+```
+
+## Retries
+
+When a server cannot be reached, nginx asks headprobe for another server and
+headprobe picks one the request has not tried yet. A request tries each server
+at most once. When every server has failed, `balance()` returns `nil, err` and
+your config decides the response (the example above sends 502).
+
+What counts as a failure is set by nginx, not by headprobe:
+
+* `proxy_next_upstream error timeout;` retries on connection errors and timeouts.
+  This is nginx's default.
+* `proxy_connect_timeout` sets how long to wait before a server counts as dead.
+* nginx does not retry `POST`, `LOCK` and `PATCH` requests unless you add
+  `non_idempotent` to `proxy_next_upstream`. Only add it when repeating the
+  request is safe.
+
+## Health checks
+
+headprobe watches the real requests, it sends no probe requests of its own.
+Each failed attempt (the same failures that trigger a retry) counts against the
+server. After `max_fails` failures within `fail_window` seconds the server is
+marked down and gets no traffic for `cooldown` seconds, then it is used again.
+
+* After the cooldown a server is on probation for `fail_window` seconds: one
+  new failure sends it straight back down.
+* If every server is marked down, headprobe uses them anyway instead of
+  refusing all requests.
+* The failure of a request's very last attempt is not counted, because nginx
+  does not call the balancer again after it. With a single server, or when
+  every server fails, some failures go uncounted.
+* A server that answers with an error status (such as 500) is not a failure,
+  unless you list that status in `proxy_next_upstream`, for example `http_503`.
+* Needs lua-nginx-module 0.10.12 or newer (Debian 13 and Ubuntu 24.04 have it).
+
+## Status
+
+Work in progress. Implemented so far: two-choice selection using in-flight
+counters, weights, retries that skip servers already tried, and passive
+health checks.
+
+## Run the tests
+
+```
+sudo apt install nginx libnginx-mod-http-lua lua-resty-core lua-resty-lrucache lua-cjson apache2-utils curl python3
+cd test && ./run.sh
+```
