@@ -18,7 +18,7 @@
 -- ngx.balancer is OpenResty's API that lets Lua choose the backend server.
 local balancer = require "ngx.balancer"
 
-local _M = { _VERSION = "0.1.1" }
+local _M = { _VERSION = "0.1.2" }
 
 -- Lets us write lb:balance() instead of _M.balance(lb).
 local mt = { __index = _M }
