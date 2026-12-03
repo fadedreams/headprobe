@@ -24,9 +24,13 @@ The Lua module name is `resty.headprobe`: `require "resty.headprobe"`.
 * `lua-resty-core` and `lua-resty-lrucache`
 * A `lua_shared_dict` to hold the counters
 
+OpenResty already includes `lua-resty-core`, `lua-resty-lrucache` and
+`lua-cjson`, so nothing else is needed there. With a distribution's nginx you
+must install them separately (see "Run the tests").
+
 ## Installation
 
-With OPM (once the package is published):
+With OPM:
 
 ```
 opm get fadedreams/lua-resty-headprobe
@@ -179,10 +183,32 @@ normally, and counters never go below 0.
 
 ## Run the tests
 
+The tests need these tools on your `PATH`:
+
+| tool | used for | Debian/Ubuntu package |
+|---|---|---|
+| `nginx` (OpenResty build) | runs the balancer and test backends | `openresty` |
+| `ab` (ApacheBench) | generates load | `apache2-utils` |
+| `curl` | reads results from the test server | `curl` |
+| `python3` | helper for the test setup | `python3` |
+| `bash`, `pkill` | run the script, stop old instances | `bash`, `procps` |
+
+With OpenResty installed:
+
 ```
-sudo apt install nginx libnginx-mod-http-lua lua-resty-core lua-resty-lrucache lua-cjson apache2-utils curl python3
+sudo apt install apache2-utils curl python3
+ulimit -n 8192        # avoids the "worker_connections exceed open file limit" warning
 cd test && ./run.sh
 ```
+
+With the distribution's nginx instead of OpenResty, install the Lua modules too,
+and add the matching `load_module` lines at the top of `test/nginx.conf`:
+
+```
+sudo apt install nginx libnginx-mod-http-lua lua-resty-core lua-resty-lrucache lua-cjson apache2-utils curl python3
+```
+
+All checks should pass: `Result: 20 passed, 0 failed`.
 
 While nginx is running (remove the last `nginx -s stop` line of `run.sh`) you
 can look at the live state with `curl localhost:8080/stats/main`.
