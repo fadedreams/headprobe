@@ -1,4 +1,4 @@
-# headprobe
+# lua-resty-headprobe
 
 A load balancer for OpenResty `balancer_by_lua*`, based on the
 "power of two choices" algorithm.
@@ -7,6 +7,8 @@ For each request it picks two different random servers, probes how busy each
 one is right now, and sends the request to the less busy one. If that server
 fails, the request is retried on a server it has not tried yet, and servers
 that keep failing are taken out of rotation for a while.
+
+The Lua module name is `resty.headprobe`: `require "resty.headprobe"`.
 
 ## Features
 
@@ -27,10 +29,15 @@ that keep failing are taken out of rotation for a while.
 With OPM (once the package is published):
 
 ```
-opm get YOUR_GITHUB_ID/headprobe
+opm get fadedreams/lua-resty-headprobe
 ```
 
-Or copy `lib/resty/headprobe.lua` into a directory on your `lua_package_path`.
+Or clone the repo and copy `lib/resty/headprobe.lua` into a directory on your
+`lua_package_path`:
+
+```
+git clone https://github.com/fadedreams/lua-resty-headprobe.git
+```
 
 ## Quick example
 
